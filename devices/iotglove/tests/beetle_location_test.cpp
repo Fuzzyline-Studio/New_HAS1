@@ -143,16 +143,30 @@ void testLifetime() {
 void testCapacity() {
   LocationTracker tracker(kBeaconMap, roomCount);
   char name[24];
+  // Fill every slot with faint bamboo devices; HAS3:B0 is heard first.
   for (size_t i = 0; i < LocationTracker::kCapacity; ++i) {
     snprintf(name, sizeof(name), "HAS3:B%zu", i);
-    assert(tracker.observe(name, -70, 0));
+    assert(tracker.observe(name, -70, static_cast<uint32_t>(i)));
   }
-  assert(!tracker.observe("HAS3:LA", -40, 0));
-  tracker.update(5001);  // Reclaim all 24 expired device slots.
-  pair(tracker, "HAS3:LA", -40, 5201);
-  assertRoom(tracker.update(5201), "living", -40);
+  // A full table still admits a new device (the hallway dongle case) by
+  // evicting the least recently heard one.
+  assert(tracker.observe("HAS3:H01", -40, 100));
+  tracker.update(100);
+  // HAS3:B0's sample must not be credited to the device reusing its slot:
+  // one sample of its own keeps HAS3:H01 inactive.
+  assert(!tracker.update(1300).valid);
+  pair(tracker, "HAS3:H01", -40, 2000);
+  tracker.update(2000);
+  pair(tracker, "HAS3:H01", -40, 3200);
+  assertRoom(tracker.update(3200), "hallway", -40);
+  // The evicted device returns by evicting the next stalest one.
+  pair(tracker, "HAS3:B0", -30, 3300);
+  tracker.update(3400);
+  pair(tracker, "HAS3:B0", -30, 4500);
+  pair(tracker, "HAS3:H01", -40, 4500);
+  assertRoom(tracker.update(4700), "bamboo", -30);
 
-  // The 97th/98th samples evict the oldest samples, including across wrap.
+  // Samples past kMaxSamples evict the oldest samples, including across wrap.
   const uint32_t start = UINT32_MAX - 100;
   tracker.clear(start);
   pair(tracker, "HAS3:BI1", -20, start);

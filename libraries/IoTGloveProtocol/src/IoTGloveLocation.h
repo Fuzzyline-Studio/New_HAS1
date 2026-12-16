@@ -42,8 +42,13 @@ struct Location {
 // Bounded port of updated_IoTglove's window/EMA/room selection algorithm.
 class LocationTracker {
  public:
-  static constexpr size_t kCapacity = 24;
-  static constexpr size_t kMaxSamples = 96;
+  // The Origin store already has about 30 HAS3 advertisers. With 24 slots
+  // every slot stayed occupied in the central hallway, so a hallway dongle
+  // that lost its slot could never return. Keep headroom above the store total.
+  static constexpr size_t kCapacity = 48;
+  // About 30 advertisers at 250 ms fill ~180 samples per 1.5 s window; 96
+  // silently shortened the window to ~0.8 s.
+  static constexpr size_t kMaxSamples = 256;
   static constexpr uint32_t kSampleWindowMs = 1500;
   static constexpr uint32_t kEvalIntervalMs = 200;
   static constexpr uint32_t kTtlMs = 5000;
@@ -74,7 +79,10 @@ class LocationTracker {
     if (slot < 0) {
       for (size_t i = 0; i < kCapacity; ++i)
         if (!devices_[i].name[0]) { slot = i; break; }
-      if (slot < 0) return false;
+      // Full: admit the new device by evicting the one heard least recently
+      // (weakest on a tie) instead of dropping it, so a nearby device can
+      // always enter however many far devices are still faintly audible.
+      if (slot < 0) slot = evictStalest(now);
       devices_[slot] = Device{};
       strcpy(devices_[slot].name, name);
     }
@@ -124,6 +132,23 @@ class LocationTracker {
     bool hasEma = false;
   };
   struct RoomScore { bool active = false; float score = -127.0f; };
+
+  int evictStalest(uint32_t now) {
+    size_t victim = 0;
+    for (size_t i = 1; i < kCapacity; ++i) {
+      const uint32_t age = now - devices_[i].lastSeen;
+      const uint32_t victimAge = now - devices_[victim].lastSeen;
+      if (age > victimAge || (age == victimAge && devices_[i].ema < devices_[victim].ema))
+        victim = i;
+    }
+    // Samples reference slots by index: drop the victim's so they cannot be
+    // credited to the device that reuses the slot.
+    size_t kept = 0;
+    for (size_t i = 0; i < sampleCount_; ++i)
+      if (samples_[i].device != victim) samples_[kept++] = samples_[i];
+    sampleCount_ = kept;
+    return static_cast<int>(victim);
+  }
 
   void evaluate(uint32_t now) {
     size_t kept = 0;
