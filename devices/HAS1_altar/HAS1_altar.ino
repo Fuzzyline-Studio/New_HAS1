@@ -27,6 +27,7 @@ void TempleInit()
 {
   has2wifi.SetDebugPrint(&SerialMirror);  // 라이브러리 내부 로그도 Serial+Telnet 양쪽으로
   has2wifi.Setup("badland");                                      // 와이파이 세팅
+  WifiLinkInit();                                                 // 이후 끊김은 직전 AP 재접속부터 (wifi_link.ino)
   LogMemoryStats("Wi-Fi connected");
   TelnetInit();
   // 다른 장치와 동일하게 부팅 시 현재 펌웨어 버전을 서버에 보고한다.
@@ -68,6 +69,7 @@ void setup()
   // 부팅 배출이 투입구의 칩을 내리기 전에: 직전 부팅이 못 올린 칩을 미전송으로 옮긴다.
   // 올릴 칩이 있으면 솔레노이드를 먼저 움직이지 않고, 서버에 올린 뒤에 배출한다.
   const bool purge_deferred = ChipLedgerBoot();
+  WifiLinkBoot(); // 직전 부팅이 Wi-Fi를 못 살려 재시작했으면 그 사유를 올릴 준비
   LogMemoryStats("boot");
   if (!purge_deferred)
   {

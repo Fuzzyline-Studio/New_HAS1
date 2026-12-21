@@ -60,6 +60,11 @@ RTC에도 복사하므로, 패닉·워치독 재부팅 직전 기록이 flash에
 | `altar.rfid.recovered` | PN532 복구. 그동안 실패 횟수 |
 | `ota.github.reboot` | github 지시로 OTA 전용 부팅으로 재시작. 그때 free heap, 최대 연속 블록, 이미 시도한 횟수 |
 | `ota.github.skipped` | 이번 github 지시로 한도(3번)만큼 시도해서 다시 재부팅하지 않음. 시도 횟수 |
+| `altar.wifi.lost` | Wi-Fi 끊김. 처음 끊긴 사유 코드(`wifi_err_reason_t`, 0 = 모름), 직전 RSSI, 직전 AP 채널 |
+| `altar.wifi.rejoin` | 직전 AP 재접속 시도. 몇 번째, 1 = 같은 AP 고정 / 0 = 같은 SSID 아무 AP, 채널 |
+| `altar.wifi.back` | 다시 연결됨. 끊겨 있던 ms, 시도 횟수, 0 = 직전 AP 재접속 / 1 = 라이브러리 스캔 |
+| `altar.wifi.giveup` | 직전 AP 재접속을 그만두고 라이브러리 경로(스캔·재시작)로 넘김. 시도 횟수, 그때까지 ms |
+| `altar.wifi.carry` | 직전 부팅이 Wi-Fi 때문에 재시작함. 사유 코드, 직전 RSSI, 끊겨 있던 ms, 시도 횟수 |
 | `altar.led.forced` | 암전 프레임을 가드 없이 보냄(깨졌을 수 있음). 스트립 수, 기다린 ms |
 
 그 밖의 기록:
@@ -84,6 +89,12 @@ RTC에도 복사하므로, 패닉·워치독 재부팅 직전 기록이 flash에
   그 앞 부팅의 마지막 기록(RTC 재기록 포함)과 `prior.core`가 죽은 위치를 알려 준다.
 - **태그는 됐는데 안 열림**: `sw.click`이 없으면 클릭이 안 들어온 것(스위치·폴링 누락),
   `sw.click`(0,…)이면 칩 미감지, `sw.click`(1,0,…)이면 클릭 순간 태그 이탈.
+- **Wi-Fi 끊김**: `wifi.lost` → `wifi.rejoin`(1~3번) → `wifi.back`이면 재부팅 없이 복귀한 것.
+  `wifi.giveup` 뒤 `Boot`가 오면 라이브러리가 재시작한 것이고 다음 부팅의 `wifi.carry`가 사유를 잇는다.
+  같은 내용이 서버 콘솔 로그에 `key=<제단> col=crash_log`로 한 줄 남는다:
+  `wifi_back_reason_<코드>_rssi_<dBm>_down_<ms>ms_tries_<n>_via_fast|scan`, 재시작했으면
+  `wifi_restart_…_via_reboot`. 사유 200번대는 제단 쪽에서 AP를 놓친 것(200 비컨 유실,
+  201 AP 못 찾음), 그 밖(2·4·8 등)은 AP가 끊은 것이다.
 - `main.loop`의 최대 멈춤은 블로킹 HTTP와 2초 통전을 포함한다. 클릭은 loop 폴링이라
   이 멈춤 안에서 눌렸다 떼어지면 기록 자체가 없다.
 

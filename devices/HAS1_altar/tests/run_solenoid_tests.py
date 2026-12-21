@@ -138,6 +138,7 @@ bool ChipLedgerBoot() {
     events.push_back("ledger_boot");
     return defer_purge;
 }
+void WifiLinkBoot() {}
 void ChipLedgerBeforePurge() {
     assert(defer_purge && opens == 0 && solenoid == LOW && temple_ready);
     events.push_back("ledger_flush");
