@@ -25,6 +25,8 @@ from telemetry_runtime import TelemetryRuntime, validate_config as validate_tele
 LOG = logging.getLogger("blackbox")
 
 
+STARTUP_TIMEOUT = 180
+
 class Collector:
     def __init__(self, database, publish, queue_size=64, store_factory=Store):
         self.database = database
@@ -44,7 +46,9 @@ class Collector:
 
     def start(self):
         self.worker.start()
-        if not self.ready.wait(10):
+        # Opening the journal runs quick_check over the whole file: about 11 s at 5 GB (20M records)
+        # on the store PC. A 10 s limit made every restart fail until one check happened to be faster.
+        if not self.ready.wait(STARTUP_TIMEOUT):
             self.stop_event.set()
             raise RuntimeError("SQLite writer startup timed out")
         if self.start_error:
