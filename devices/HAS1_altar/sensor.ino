@@ -394,6 +394,10 @@ void RfidLoop()
 void CardChecking(uint8_t rfidData[RFID_PAGE_DATA_SIZE]) // 어떤 카드가 들어왔는지 확인용
 {
   BREADCRUMB("CardChecking:recv");
+  // Wi-Fi가 끊긴 동안(직전 AP 재접속 중)에는 태그를 처리하지 않는다 - 조회가 실패하면 tag에
+  // 앞선 카드의 값이 남고, 그 값으로 확인·연출이 진행된다. 이 태그 세션의 조회도 쓰지 않아
+  // (tag_data_fetched 그대로) 다시 붙으면 다음 폴링(~1초)이 새로 조회한다.
+  if (WiFi.status() != WL_CONNECTED) return;
   String tagUser = "";
   for (size_t i = 0; i < RFID_PAGE_DATA_SIZE; i++) // GxPx 데이터만 배열에서 추출해서 string으로 저장
     tagUser += (char)rfidData[i];

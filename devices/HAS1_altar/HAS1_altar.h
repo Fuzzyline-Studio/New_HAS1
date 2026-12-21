@@ -5,6 +5,7 @@
 #include "location_protocol.h"
 #include "recovery_policy.h"
 #include "chip_ledger.h"
+#include "wifi_link.h"
 
 //============================ Global Variable ============================
 void NeoNo();
@@ -113,6 +114,14 @@ int ChipLedgerCrank();        // 크랭크: 바로 전송, HTTP 결과 코드 �
 bool ChipLedgerBusy();        // 못 올린 칩이 있다 - 크랭크로 솔레노이드를 열지 않는다
 void ChipLedgerService();     // WifiTimerFunc: 못 올린 칩 재전송, 붙잡아 둔 칩은 전달 뒤 배출
 void ReleaseHeldChip();       // sensor.ino: 붙잡아 둔 칩 배출
+
+//=============================== Wi-Fi link ===============================
+// 끊기면 직전 AP로 먼저 다시 붙고, 끊긴 사유를 서버 로그로 올린다 (wifi_link.h / wifi_link.ino)
+void WifiLinkBoot();          // setup: 직전 부팅이 Wi-Fi 때문에 재시작했으면 그 기록을 올릴 준비
+void WifiLinkInit();          // TempleInit: Wi-Fi가 붙은 뒤 끊김 이벤트를 받기 시작
+void WifiLinkMaintain();      // loop마다: 끊기면 직전 AP 재접속을 진행
+bool WifiLinkRecovering();    // 직전 AP 재접속 중 - 라이브러리 스캔·재시작을 돌리지 않는다
+void WifiLinkReportSend(const char *device_name); // WifiTimerFunc: 끊김 기록을 crash_log로 전송
 
 //=============================== Neopixel ===============================
 // TODO 네오픽셀 개수 확인
