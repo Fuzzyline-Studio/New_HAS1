@@ -118,6 +118,42 @@ String WifiPollPlayerRole(const String& tagUser) {
     return resp.substring(sep + 1);
 }
 
+// ── 콜드부트 웜업 — WifiInit()에서만 호출 ────────────────────────────────────
+// 주변에서 실제로 보이는 WIFI_SSID_PREFIX AP 중 신호가 가장 센 것에 미리 붙는다.
+// SSID를 badland_ruins로 고정했던 때는 그 AP가 없는 매장(1호점)에서 15초를 헛돌고,
+// STA가 "연결 중"으로 남아 뒤따르는 라이브러리 스캔이 실패했다 — 저장된 AP가 없는
+// 새 보드는 후보를 하나도 못 찾아 재부팅만 반복하며 서버에 잡히지 않았다.
+static void WifiWarmup() {
+    WiFi.mode(WIFI_STA);
+    String ssid;
+    int bestRssi = -128;
+    int found = WiFi.scanNetworks();
+    for (int i = 0; i < found; i++) {
+        String candidate = WiFi.SSID(i);
+        if (!candidate.startsWith(WIFI_SSID_PREFIX) || WiFi.RSSI(i) <= bestRssi) continue;
+        bestRssi = WiFi.RSSI(i);
+        ssid = candidate;
+    }
+    WiFi.scanDelete();
+    if (ssid.length() == 0) {
+        Log("NET", found < 0 ? String("warmup skipped: scan failed ") + found
+                             : String("warmup skipped: no " WIFI_SSID_PREFIX "* AP in range"));
+        return;
+    }
+
+    Log("NET", "warmup " + ssid + " rssi=" + String(bestRssi));
+    WiFi.begin(ssid.c_str(), WIFI_PASSWORD);
+    for (unsigned long t = millis(); WiFi.status() != WL_CONNECTED && millis() - t < 15000;)
+        delay(100);
+    if (WiFi.status() == WL_CONNECTED) return;
+
+    // 못 붙었으면 STA를 "연결 중"으로 남기지 않는다 — 남기면 Setup의 스캔이 실패한다.
+    Log("NET", "warmup failed: " + ssid);
+    WiFi.disconnect(true, true);
+    for (unsigned long t = millis(); WiFi.status() != WL_DISCONNECTED && millis() - t < 1000;)
+        delay(20);
+}
+
 // ── Core1에서 setup()에서만 호출 ──────────────────────────────────────────────
 void WifiInit() {
     sendQueue         = xQueueCreate(8, sizeof(SendMsg));
@@ -126,15 +162,10 @@ void WifiInit() {
     roleResponseQueue = xQueueCreate(1, 32);
 
     // 콜드부트 시 WiFi 라디오 웜업 — 라이브러리 TryConnect 3초 타임아웃 우회
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    for (unsigned long t = millis(); WiFi.status() != WL_CONNECTED && millis() - t < 15000;)
-        delay(100);
-    // 이미 AP 인증 완료 상태이므로 Setup 내부 disconnect→reconnect가 즉시 성공.
+    WifiWarmup();
     // badland 테마: 주변 badland_* 후보(badland_ruins/auto/shoot) 중 RSSI가 가장 센 AP로
     // 자동 연결하고, 서버 호스트도 badland용(172.30.1.43)으로 맞춘다 (HAS1_generator와 동일).
-    // 웜업은 WIFI_SSID(badland_ruins, badland 후보 중 하나)로 미리 붙여 Setup 내부
-    // disconnect→reconnect가 즉시 끝나게 해주므로, 테마로 바꿔도 그대로 유효하다.
+    // 웜업이 붙어 있으면 Setup 내부 disconnect→reconnect가 즉시 끝난다.
     has2wifi.Setup("badland");
     has2wifi.Send((const char*)my["device_name"], "esp_version", String(FIRMWARE_VER).c_str());
 
