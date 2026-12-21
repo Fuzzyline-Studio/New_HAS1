@@ -36,6 +36,7 @@ void WifiTimerFunc()
 {
   BREADCRUMB("WifiTimerFunc");
   has2wifi.Loop(DataChange);
+  ChipLedgerService(); // 못 보낸 생명칩 재전송 (DataChange가 게임 상태를 반영한 뒤)
   CrashReportSend((const char *)my["device_name"]);
   CrashNvsFlush();
 }

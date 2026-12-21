@@ -24,3 +24,5 @@ jobs:
         run: python devices/HAS1_altar/tests/run_solenoid_tests.py
       - name: OTA-only boot policy
         run: python devices/HAS1_altar/tests/run_ota_boot_tests.py
+      - name: Chip ledger (unreported chips across reboots)
+        run: python devices/HAS1_altar/tests/run_chip_ledger_tests.py

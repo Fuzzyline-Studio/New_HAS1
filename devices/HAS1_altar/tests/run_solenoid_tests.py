@@ -72,17 +72,25 @@ void delay(unsigned long ms) {
     events.push_back("delay:" + std::to_string(ms));
     now += ms;
 }
-struct Wifi {
-    void Send(String device, const char* key, const char* value) {
-        assert(solenoid == LOW);
-        assert(device == "LA" && String(key) == "taken_chip" && String(value) == "+1");
-        ++sends;
-        events.push_back("send");
-        // Model a slow request, including the library's void-return failure path.
-        now += 5000;
-        events.push_back(transport_failed ? "send_failed" : "send_returned");
-    }
-} has2wifi;
+// Chip ledger glue (chip_ledger.ino): the count request is made through the ledger
+// before the pulse, and its HTTP result is recorded. The pulse never waits on success.
+int ledger_loads = 0, ledger_unloads = 0;
+bool ledger_booted = false, ledger_busy = false;
+// While a chip is unreported the crank must not open the solenoid.
+bool ChipLedgerBusy() { return ledger_busy; }
+int ChipLedgerCrank() {
+    assert(solenoid == LOW && !ledger_busy);
+    ++sends;
+    events.push_back("send");
+    // Model a slow request, including a transport failure (-1 = connection failed):
+    // the server did not get the count, so the chip is held.
+    now += 5000;
+    events.push_back(transport_failed ? "send_failed" : "send_returned");
+    ledger_busy = transport_failed;
+    return transport_failed ? -1 : 200;
+}
+void ChipLedgerLoad() { ++ledger_loads; }
+void ChipLedgerUnload() { assert(solenoid == LOW); ++ledger_unloads; }
 struct Log {
     void begin(int) {}
     template<class T> void println(T) {}
@@ -98,12 +106,15 @@ void BlackBoxBegin() {
     assert(opens == 0 && solenoid == LOW && !blackbox_started);
     blackbox_started = true;
 }
-void BlackBoxAltar(const char* label, int32_t a, int32_t, int32_t, int32_t) {
+void BlackBoxAltar(const char* label, int32_t a, int32_t b, int32_t, int32_t) {
     assert(solenoid == LOW);
     String name = label;
     assert(name.size() <= 27);
     if (name == "altar.count.begin") assert(blackbox.back() == "altar.sw.click");
-    if (name == "altar.count.end") assert(a == 5000 && blackbox.back() == "altar.count.begin");
+    if (name == "altar.count.end") {
+        assert(a == 5000 && blackbox.back() == "altar.count.begin");
+        assert(b == (transport_failed ? -1 : 200));
+    }
     if (name == "altar.solenoid.on") assert(a == SOLENOID_PULSE_MS);
     blackbox.push_back(name);
 }
@@ -117,9 +128,25 @@ bool ota_boot_checked = false;
 void OtaBootInit() { assert(opens == 0 && !blackbox_started); ota_boot_checked = true; }
 bool OtaLeanBoot() { assert(ota_boot_checked); return false; }
 void LogMemoryStats(const char*) {}
+// The ledger must convert chips the boot purge is about to release before the purge runs,
+// and after the logger started (it records what it recovered).
+// When it reports unreported chips, the purge waits until they were sent (after Wi-Fi).
+bool defer_purge = false, temple_ready = false;
+bool ChipLedgerBoot() {
+    assert(opens == 0 && solenoid == LOW && blackbox_started && !ledger_booted);
+    ledger_booted = true;
+    events.push_back("ledger_boot");
+    return defer_purge;
+}
+void ChipLedgerBeforePurge() {
+    assert(defer_purge && opens == 0 && solenoid == LOW && temple_ready);
+    events.push_back("ledger_flush");
+}
 void TempleInit() {
-    // Boot purge must finish before Wi-Fi/RFID initialization can block.
-    assert(opens == 1 && solenoid == LOW && sends == 0);
+    // Boot purge must finish before Wi-Fi/RFID initialization can block - unless chips
+    // are waiting to be reported, in which case the solenoid has not moved yet.
+    assert(opens == (defer_purge ? 0 : 1) && solenoid == LOW && sends == 0);
+    temple_ready = true;
     events.push_back("temple_init");
 }
 void DataChange() { events.push_back("data_change"); }
@@ -146,10 +173,18 @@ int main(int argc, char** argv) {
     my["device_state"] = "activate";
     if (scenario == "boot") {
         setup();
-        expect({"init", "off", "delay:1000", "crash_init", "on", "delay:2000",
+        expect({"init", "off", "delay:1000", "crash_init", "ledger_boot", "on", "delay:2000",
                 "off", "temple_init", "data_change"});
-        assert(sends == 0 && opens == 1 && !ir_chip_pending && !tag_active);
+        assert(sends == 0 && opens == 1 && !ir_chip_pending && !tag_active && ledger_booted);
         assert(blackbox_started);
+        expectBlackbox({"altar.solenoid.on", "altar.solenoid.off"});
+    } else if (scenario == "boot_deferred") {
+        // Unreported chips survive the reboot: connect, report, and only then purge.
+        defer_purge = true;
+        setup();
+        expect({"init", "off", "delay:1000", "crash_init", "ledger_boot", "temple_init",
+                "data_change", "ledger_flush", "on", "delay:2000", "off"});
+        assert(opens == 1);
         expectBlackbox({"altar.solenoid.on", "altar.solenoid.off"});
     } else if (scenario == "no_chip") {
         tag_active = true;
@@ -171,19 +206,58 @@ int main(int argc, char** argv) {
         crank();
         expect({"leds_off", "on", "delay:2000", "off", "leds_on"});
         assert(sends == 0 && opens == 1 && !ir_chip_pending);
+        // The staff eject in setting never waits on the ledger.
+        // A setting eject is taken off the ledger: it must never be counted after a reboot.
+        assert(ledger_loads == 1 && ledger_unloads == 1);
         expectBlackbox({"altar.ir.chip", "altar.sw.click", "altar.solenoid.on", "altar.solenoid.off"});
+    } else if (scenario == "send_failed") {
+        // The server never got the count: the solenoid stays closed and the chip stays in
+        // the hopper. More cranks do nothing. Once the resend succeeds the chip is released.
+        tag_active = true;
+        transport_failed = true;
+        detectChip();
+        crank();
+        expect({"leds_off", "send", "send_failed", "leds_on"});
+        assert(sends == 1 && opens == 0 && ir_chip_pending && ledger_unloads == 0);
+        expectBlackbox({"altar.ir.chip", "altar.sw.click", "altar.count.begin", "altar.count.end"});
+        for (int i = 0; i < 3; ++i) {
+            micro = HIGH; MicroSwLoop();
+            now += MICRO_SW_DEBOUNCE_MS + 1;
+            crank();
+            now += MICRO_SW_DEBOUNCE_MS + 1;
+            assert(blackbox.back() == "altar.sw.held");
+        }
+        assert(sends == 1 && opens == 0 && ir_chip_pending);
+        ledger_busy = false;               // ChipLedgerService delivered it
+        events.clear();
+        ReleaseHeldChip();
+        expect({"leds_off", "on", "delay:2000", "off", "leds_on"});
+        assert(sends == 1 && opens == 1 && !ir_chip_pending);
+    } else if (scenario == "pending_from_boot") {
+        // A chip carried over a reboot is still unreported: a new chip's crank is refused
+        // without sending anything, then accepted once the ledger is empty.
+        tag_active = true;
+        ledger_busy = true;
+        detectChip();
+        crank();
+        expect({});
+        assert(sends == 0 && opens == 0 && ir_chip_pending);
+        expectBlackbox({"altar.ir.chip", "altar.sw.click", "altar.sw.held"});
+        ledger_busy = false;
+        now += MICRO_SW_DEBOUNCE_MS + 1;
+        micro = HIGH; MicroSwLoop();
+        assert(blackbox.back() == "altar.sw.release");
+        now += MICRO_SW_DEBOUNCE_MS + 1;
+        crank();
+        assert(sends == 1 && opens == 1 && !ir_chip_pending);
     } else {
         tag_active = true;
-        transport_failed = scenario == "send_failed";
         if (scenario == "blink") my["device_state"] = "blink";
         detectChip();
         crank();
-        if (transport_failed) {
-            expect({"leds_off", "send", "send_failed", "on", "delay:2000", "off", "leds_on"});
-        } else {
-            expect({"leds_off", "send", "send_returned", "on", "delay:2000", "off", "leds_on"});
-        }
+        expect({"leds_off", "send", "send_returned", "on", "delay:2000", "off", "leds_on"});
         assert(sends == 1 && opens == 1 && !ir_chip_pending);
+        assert(ledger_loads == 1 && ledger_unloads == 0);
         expectBlackbox({"altar.ir.chip", "altar.sw.click", "altar.count.begin", "altar.count.end",
                         "altar.solenoid.on", "altar.solenoid.off"});
         if (scenario == "held_switch") {
@@ -209,7 +283,7 @@ int main(int argc, char** argv) {
 
 production = "\n".join(function("sensor.ino", name) for name in (
     "SolenoidInit", "SolenoidOn", "SolenoidOff", "SolenoidPulse",
-    "RunAltarSuccess", "IrSensorLoop", "MicroSwLoop"))
+    "RunAltarSuccess", "IrSensorLoop", "MicroSwLoop", "ReleaseHeldChip"))
 production += "\n" + function("HAS1_altar.ino", "setup")
 with tempfile.TemporaryDirectory(prefix="altar-solenoid-") as temp:
     source, executable = Path(temp) / "test.cpp", Path(temp) / "test"
@@ -217,7 +291,7 @@ with tempfile.TemporaryDirectory(prefix="altar-solenoid-") as temp:
     subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
                     str(source), "-o", str(executable)], check=True)
-    for scenario in ("boot", "activate", "blink", "setting", "setting_stale_tag",
-                     "no_chip", "no_tag", "held_switch", "send_failed"):
+    for scenario in ("boot", "boot_deferred", "activate", "blink", "setting", "setting_stale_tag",
+                     "no_chip", "no_tag", "held_switch", "send_failed", "pending_from_boot"):
         # Isolate production static debounce state for independent scenarios.
         subprocess.run([str(executable), scenario], check=True)
