@@ -1,4 +1,5 @@
 #include "HAS1_altar.h"
+#include <HTTPClient.h>
 
 // Wi-Fi 재접속 순서(wifi_link.h)를 하드웨어·서버에 잇는 부분.
 //  - 끊기면 직전 AP로 스캔 없이 다시 붙는다. 그동안 WifiTimerFunc는 has2wifi.Loop()를 돌리지
@@ -22,6 +23,13 @@ static unsigned long wifi_rssi_sampled_ms = 0;
 // 끊을 때 나는 이벤트(ASSOC_LEAVE)가 덮어쓰지 않게 처음 것만 잡는다.
 static volatile bool wifi_reason_latched = false;
 static volatile uint8_t wifi_first_reason = 0;
+static volatile int8_t wifi_event_rssi = 0;        // 끊긴 순간 드라이버가 알려 준 신호 세기(0 = 없음)
+static volatile unsigned long wifi_reason_ms = 0;  // 그 이벤트를 받은 시각
+// 연결을 유지한 채 이만큼 지난 사유는 버린다 - loop가 멈춘 사이(2초 통전·HTTP) 드라이버가
+// 스스로 다시 붙어 끊김을 못 본 경우, 그 사유가 다음 끊김의 것으로 올라가지 않게.
+static const unsigned long kWifiReasonStaleMs = 10000;
+static const uint8_t kWifiReportMaxTries = 5;
+static uint8_t wifi_report_tries = 0;
 
 // 서버에 올릴 기록 한 건(crash_log 재사용 - chip_ledger.ino의 ChipReportEvent와 같은 방식).
 // 진짜 크래시 보고와 겹치지 않게 따로 들고 있다가 그 뒤에 보낸다.
@@ -39,10 +47,14 @@ static void WifiLinkBlackBox(const char *label, int32_t a, int32_t b, int32_t c,
 static void WifiLinkQueueReport(const char *event, uint8_t reason, int8_t rssi, uint32_t down_ms,
                                 uint8_t tries, const char *via, bool from_carry)
 {
-  snprintf(wifi_report_msg, sizeof(wifi_report_msg), "wifi_%s_reason_%u_rssi_%d_down_%lums_tries_%u_via_%s",
+  // 재시작을 넘어온 기록을 아직 못 올렸으면 그쪽을 지킨다(이번 건은 블랙박스에만 남는다).
+  if (wifi_report_pending && wifi_report_from_carry && !from_carry) return;
+  // "reason_"이라고 쓰지 않는다 - 서버가 crash_log의 reason_<대문자·숫자>를 크래시 사유로 읽는다.
+  snprintf(wifi_report_msg, sizeof(wifi_report_msg), "wifi_%s_code_%u_rssi_%d_down_%lums_tries_%u_via_%s",
            event, (unsigned)reason, (int)rssi, (unsigned long)down_ms, (unsigned)tries, via);
   wifi_report_pending = true;
   wifi_report_from_carry = from_carry;
+  wifi_report_tries = 0;
   Serial.printf("[WifiLink] %s\n", wifi_report_msg);
 }
 
@@ -65,7 +77,11 @@ void WifiLinkBoot()
 static void WifiLinkOnDisconnected(WiFiEvent_t, WiFiEventInfo_t info)
 {
   if (wifi_reason_latched) return;
+  // ASSOC_LEAVE는 이쪽(펌웨어·라이브러리)이 스스로 끊은 것이라 끊김의 원인이 아니다.
+  if (info.wifi_sta_disconnected.reason == WIFI_REASON_ASSOC_LEAVE) return;
   wifi_first_reason = (uint8_t)info.wifi_sta_disconnected.reason;
+  wifi_event_rssi = (int8_t)info.wifi_sta_disconnected.rssi;
+  wifi_reason_ms = millis();
   wifi_reason_latched = true;
 }
 
@@ -88,6 +104,12 @@ static void WifiLinkRememberAp()
   }
   memcpy(wifi_ap_bssid, bssid, sizeof(wifi_ap_bssid));
   wifi_ap_known = true;
+}
+
+// 끊긴 순간의 신호 세기: 드라이버가 이벤트로 알려 준 값이 있으면 그것, 없으면 마지막으로 잰 값.
+static int8_t WifiLinkLostRssi()
+{
+  return (wifi_reason_latched && wifi_event_rssi != 0) ? (int8_t)wifi_event_rssi : wifi_last_rssi;
 }
 
 static void WifiLinkJoin(bool pinned, uint8_t attempt)
@@ -123,6 +145,11 @@ void WifiLinkMaintain()
       wifi_rssi_sampled_ms = now;
       wifi_last_rssi = (int8_t)WiFi.RSSI();
     }
+    if (wifi_reason_latched && now - wifi_reason_ms > kWifiReasonStaleMs)
+    {
+      wifi_reason_latched = false;
+      wifi_ap_known = false; // 그사이 다른 AP로 붙었을 수 있다 - 다음 loop에서 다시 받아 둔다
+    }
     break;
 
   case WifiLink::JoinPinned:
@@ -141,8 +168,15 @@ void WifiLinkMaintain()
   {
     // 여기서부터 라이브러리가 스캔하고, 못 붙으면 재시작한다 - 다음 부팅이 올리게 넘긴다.
     const uint32_t down_ms = wifi_policy.downMs((uint32_t)now);
-    WifiLink::store(wifi_carry, wifi_reason_latched ? wifi_first_reason : 0, wifi_last_rssi,
+    WifiLink::store(wifi_carry, wifi_reason_latched ? wifi_first_reason : 0, WifiLinkLostRssi(),
                     wifi_policy.attempts(), down_ms);
+    // 마지막 시도가 아직 접속 중이면 라이브러리의 스캔이 실패해 후보를 하나도 못 보고 바로
+    // 재시작한다(HAS2_Wifi TryConnect 주석) - 멈춘 뒤에 넘긴다.
+    WiFi.disconnect(false, false);
+    {
+      const unsigned long started = millis();
+      while (WiFi.status() != WL_DISCONNECTED && millis() - started < 1000) delay(10);
+    }
     Serial.printf("[WifiLink] rejoin gave up after %u tries (%lu ms) - library scan/restart path\n",
                   (unsigned)wifi_policy.attempts(), (unsigned long)down_ms);
     WifiLinkBlackBox("altar.wifi.giveup", wifi_policy.attempts(), (int32_t)down_ms, 0, 0);
@@ -153,7 +187,7 @@ void WifiLinkMaintain()
   {
     const uint32_t down_ms = wifi_policy.downMs((uint32_t)now);
     WiFi.setSleep(false); // 라이브러리 TryConnect와 같은 설정(응답 지연 방지)
-    WifiLinkQueueReport("back", wifi_reason_latched ? wifi_first_reason : 0, wifi_last_rssi,
+    WifiLinkQueueReport("back", wifi_reason_latched ? wifi_first_reason : 0, WifiLinkLostRssi(),
                         down_ms, wifi_policy.attempts(), was_gave_up ? "scan" : "fast", false);
     WifiLinkBlackBox("altar.wifi.back", (int32_t)down_ms, wifi_policy.attempts(), was_gave_up, 0);
     WifiLink::clear(wifi_carry);
@@ -174,11 +208,21 @@ bool WifiLinkRecovering()
 }
 
 // WifiTimerFunc: 크래시 보고가 나간 다음 tick에 보낸다(둘이 같은 crash_log 칸을 쓴다).
+// 서버가 받은 것(200)을 확인한 뒤에 지운다 - HAS2_Wifi::Send()는 결과를 돌려주지 않아 직접
+// 보낸다(chip_ledger.ino ChipSendOnce와 같은 요청). 몇 번 해도 안 되면 버린다.
 void WifiLinkReportSend(const char *device_name)
 {
   if (!wifi_report_pending || g_crash_pending) return;
   if (!device_name || device_name[0] == '\0' || WiFi.status() != WL_CONNECTED) return;
-  has2wifi.Send(device_name, "crash_log", wifi_report_msg);
+  HTTPClient client;
+  client.setReuse(false);
+  client.setConnectTimeout(2000);
+  client.setTimeout(3000);
+  const String url = String(ALTAR_SERVER_HOST) + "/has2.php?request=Send&table=device&key=" +
+                     String(device_name) + "&column=crash_log&value=" + wifi_report_msg;
+  const int code = client.begin(url) ? client.GET() : -1;
+  client.end();
+  if (code != 200 && ++wifi_report_tries < kWifiReportMaxTries) return;
   wifi_report_pending = false;
   if (wifi_report_from_carry) WifiLink::clear(wifi_carry);
   wifi_report_from_carry = false;

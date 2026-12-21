@@ -92,7 +92,7 @@ RTC에도 복사하므로, 패닉·워치독 재부팅 직전 기록이 flash에
 - **Wi-Fi 끊김**: `wifi.lost` → `wifi.rejoin`(1~3번) → `wifi.back`이면 재부팅 없이 복귀한 것.
   `wifi.giveup` 뒤 `Boot`가 오면 라이브러리가 재시작한 것이고 다음 부팅의 `wifi.carry`가 사유를 잇는다.
   같은 내용이 서버 콘솔 로그에 `key=<제단> col=crash_log`로 한 줄 남는다:
-  `wifi_back_reason_<코드>_rssi_<dBm>_down_<ms>ms_tries_<n>_via_fast|scan`, 재시작했으면
+  `wifi_back_code_<코드>_rssi_<dBm>_down_<ms>ms_tries_<n>_via_fast|scan`, 재시작했으면
   `wifi_restart_…_via_reboot`. 사유 200번대는 제단 쪽에서 AP를 놓친 것(200 비컨 유실,
   201 AP 못 찾음), 그 밖(2·4·8 등)은 AP가 끊은 것이다.
 - `main.loop`의 최대 멈춤은 블로킹 HTTP와 2초 통전을 포함한다. 클릭은 loop 폴링이라
