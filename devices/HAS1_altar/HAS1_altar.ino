@@ -65,11 +65,23 @@ void setup()
   {
     BlackBoxBegin(); // 부팅 배출과 Wi-Fi/RFID 초기화(막힐 수 있음)보다 먼저 기록을 시작한다
   }
+  // 부팅 배출이 투입구의 칩을 내리기 전에: 직전 부팅이 못 올린 칩을 미전송으로 옮긴다.
+  // 올릴 칩이 있으면 솔레노이드를 먼저 움직이지 않고, 서버에 올린 뒤에 배출한다.
+  const bool purge_deferred = ChipLedgerBoot();
   LogMemoryStats("boot");
-  SerialMirror.println("[boot] Solenoid purge for 2000 ms (no chip count)");
-  SolenoidPulse();
+  if (!purge_deferred)
+  {
+    SerialMirror.println("[boot] Solenoid purge for 2000 ms (no chip count)");
+    SolenoidPulse();
+  }
   TempleInit();
   DataChange();
+  if (purge_deferred)
+  {
+    ChipLedgerBeforePurge();
+    SerialMirror.println("[boot] Deferred solenoid purge for 2000 ms (after chip resend)");
+    SolenoidPulse();
+  }
 }
 
 /**

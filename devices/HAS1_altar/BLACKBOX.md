@@ -45,7 +45,14 @@ RTC에도 복사하므로, 패닉·워치독 재부팅 직전 기록이 flash에
 | `altar.sw.click` | 크랭크 클릭(무시된 것 포함). 칩 대기, 태그 유지, setting 여부 |
 | `altar.sw.release` | 스위치가 떼어짐. 칩 대기, 태그 유지 |
 | `altar.count.begin` | `taken_chip +1` 전송 직전 |
-| `altar.count.end` | 전송 함수가 돌아옴. 걸린 ms (서버 반영 여부가 아니다) |
+| `altar.count.end` | 전송이 끝남. 걸린 ms, HTTP 결과(200 = 서버 반영, -1/-2/-100 = 서버가 못 받음 → 칩을 붙잡아 두고 재전송 뒤 배출, 그 외 = 결과 불명 → 재전송 안 함) |
+| `altar.sw.held` | 못 올린 칩이 남아 있어 이 크랭크로는 솔레노이드를 열지 않음 |
+| `altar.ledger.boot` | 부팅 때 장부(`chip_ledger.h`)에 넘어온 칩이 있음. 미전송 개수, 부팅 배출로 옮긴 개수, 태그 미확인 칩 여부, 리셋 사유 |
+| `altar.ledger.orphan` | 부팅 배출로 내려간 태그 미확인 칩을 부팅 30초 안의 술래 태그로 인정. 미전송 개수 |
+| `altar.ledger.resend` | 못 올린 칩 재전송. HTTP 결과, 남은 미전송 개수, 분류(0 전달 / 1 못 받음 / 2 불명), 1 = 부팅으로 넘어온 칩 / 0 = 붙잡아 둔 칩(전달 뒤 통전) |
+| `altar.ledger.purge` | 미뤄 둔 부팅 배출 직전(서버 연결·재전송 시도 뒤). 남은 미전송 개수, 서버가 못 받은 횟수 |
+| `altar.ledger.expired` | 자동 재전송 시한이 지남. 버린 넘어온 칩 개수, 1 = 넘어온 칩(60초) / 0 = 붙잡아 둔 칩(20초, 칩은 투입구에 남아 다음 크랭크가 새로 보냄) |
+| `altar.ledger.cleared` | 게임을 벗어나 미전송 칩 기록을 버림. 버린 개수 |
 | `altar.solenoid.on` | 통전 시작. 통전 길이 ms |
 | `altar.solenoid.off` | 통전 끝 |
 | `altar.taken.max` | 서버가 준 taken_chip, max_chip 변화 |

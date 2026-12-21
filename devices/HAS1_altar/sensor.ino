@@ -34,12 +34,16 @@ static RfidRecoveryPolicy rfid_recovery;
 void OnTagChipConfirmed()
 {
   Serial.println("[Altar] Tag + chip confirmed together - waiting for crank");
+  // 이 뒤로 재부팅되면 부팅 배출이 이 칩을 내리므로, 다음 부팅이 대신 집계하게 적어 둔다.
+  ChipLedgerArm();
   // 애니메이션은 delay() 없이 NeoFunc()가 매 loop마다 조금씩 진행시킨다.
   NeoFunc = NeoChipBlinkActivate;
 }
 
 // 크랭크 입력과 태그+칩 조건이 확인되면 솔레노이드를 열기 전에 호출한다.
-// taken_chip 갱신을 요청한다. Send()는 반환값이 없어 반영 성공을 보장하지 않는다.
+// taken_chip +1을 결과를 확인하며 보낸다(chip_ledger). 서버가 못 받은 게 확실하면
+// (연결 실패) 칩을 붙잡아 두고 WifiTimerFunc가 다시 보낸 뒤 배출한다 - 호출자는
+// ChipLedgerBusy()로 지금 열어도 되는지 확인한다.
 // (tagger_name 전체 브로드캐스트는
 // 더 이상 쓰지 않아 제거 - 플레이어 8명한테 매번 블로킹 HTTP를 쐈었음.)
 void RunAltarSuccess()
@@ -47,9 +51,9 @@ void RunAltarSuccess()
   Serial.println("[Altar] Crank turned -> requesting taken_chip +1 before solenoid opens");
   const unsigned long count_started = millis();
   BlackBoxAltar("altar.count.begin", 0, 0, 0, 0);
-  has2wifi.Send((String)(const char *)my["device_name"], "taken_chip", "+1");
-  // Send()는 결과를 돌려주지 않는다 - 걸린 시간만 남긴다(서버 반영 여부의 증거가 아님).
-  BlackBoxAltar("altar.count.end", (int32_t)(millis() - count_started), 0, 0, 0);
+  const int http_code = ChipLedgerCrank();
+  // 걸린 시간과 HTTP 결과(200 = 서버 반영, 음수 = 전송 실패).
+  BlackBoxAltar("altar.count.end", (int32_t)(millis() - count_started), http_code, 0, 0);
 }
 
 //****************************************** Initialize ******************************************
@@ -420,6 +424,8 @@ void CardChecking(uint8_t rfidData[RFID_PAGE_DATA_SIZE]) // 어떤 카드가 들
       pending_tagger_device_name = (String)(const char *)tag["device_name"];
       Serial.println("[Altar] Tagger tag detected, waiting for chip insertion: " + pending_tagger_device_name);
       BlackBoxAltar("altar.tag.active", ir_chip_pending, 0, 0, 0);
+      // 직전 재부팅의 부팅 배출이 태그 확인 전 칩을 내렸다면, 이 태그로 그 칩을 센다.
+      ChipLedgerTaggerSeen();
 
       // 칩이 태그보다 먼저 감지돼서 이미 대기 중이었다면(RFID는 ~1초마다만 폴링돼서
       // IR감지가 먼저 올 수 있음), 지금 태그로 뒤늦게 완성된 것 - 확인 애니메이션만
@@ -864,6 +870,7 @@ void IrSensorLoop()
       BlackBoxAltar("altar.ir.chip", tag_active, ir_chip_pending, 0, 0);
       ir_chip_pending = true; // 솔레노이드 개방은 MicroSwLoop가 담당
       ir_chip_confirm_animated = false; // 새 칩 세션 시작
+      ChipLedgerLoad(); // 게임 중이면 "투입구에 칩 있음"을 재부팅 너머로 남긴다
 
       if (tag_active)
       {
@@ -925,30 +932,48 @@ void MicroSwLoop()
 
       if (ir_chip_pending)
       {
-        if (tag_active || setting_state)
+        // setting 배출은 남은 태그 상태와 무관하게 집계하지 않는다.
+        const bool counted = !setting_state && tag_active;
+        if (counted && ChipLedgerBusy())
+        {
+          // 서버에 못 올린 칩이 남아 있다 - 다 올릴 때까지 솔레노이드를 열지 않는다.
+          // 칩은 투입구에 그대로 두고(ir_chip_pending 유지) 이 클릭만 무시한다.
+          Serial.println("[MicroSw] Unreported chip pending - solenoid stays closed until it is delivered");
+          BlackBoxAltar("altar.sw.held", 0, 0, 0, 0);
+        }
+        else if (tag_active || setting_state)
         {
           Serial.println(setting_state
               ? "[MicroSw] Setting mode - chip present, opening without chip count"
               : "[MicroSw] Tag still present + chip confirmed -> request count, then open");
-          // 조건을 충족한 입력만 소비한다 - 태그가 늦게 도착해서
-          // 아직 확인 안 된 채로 클릭이 먼저 지나가도(빈 회전 아님, 그냥 아직
-          // 대기 중) ir_chip_pending을 꺼버리면 나중에 태그가 와도 이미 늦어버림.
-          ir_chip_pending = false;
-          ir_chip_confirm_animated = false;
 
           // 크랭크가 눌린 순간 LED를 전부 끈다 - 서버 전송과 2초 통전(delay) 동안 암전.
           // 진행 중이던 확인 연출도 여기서 끝낸다(얼어붙은 채 이어지지 않게).
           NeoSceneOff();
 
-          // HTTP 요청이 끝난 다음 개방한다. setting 배출은 남은 태그 상태와
-          // 무관하게 집계하지 않는다. Send() 반환은 서버 반영 성공의 증거가 아니다.
-          if (!setting_state && tag_active)
+          // HTTP 요청이 끝난 다음 개방한다. 서버가 요청을 못 받았으면 열지 않는다 -
+          // 칩은 투입구에 남고, ChipLedgerService가 다시 보낸 뒤 ReleaseHeldChip으로 내린다.
+          bool open = true;
+          if (counted)
           {
             RunAltarSuccess();
+            open = !ChipLedgerBusy();
           }
-          SolenoidPulse();
+          else
+          {
+            ChipLedgerUnload(); // setting 배출 - 집계하지 않는 칩
+          }
+          if (open)
+          {
+            // 조건을 충족한 입력만 소비한다 - 태그가 늦게 도착해서
+            // 아직 확인 안 된 채로 클릭이 먼저 지나가도(빈 회전 아님, 그냥 아직
+            // 대기 중) ir_chip_pending을 꺼버리면 나중에 태그가 와도 이미 늦어버림.
+            ir_chip_pending = false;
+            ir_chip_confirm_animated = false;
+            SolenoidPulse();
+          }
 
-          // 통전이 끝나면 현재 상태의 기본 화면으로 복귀.
+          // 통전이 끝나면(또는 붙잡아 두기로 했으면) 현재 상태의 기본 화면으로 복귀.
           NeoSceneRestore();
         }
         else
@@ -958,4 +983,16 @@ void MicroSwLoop()
       }
     }
   }
+}
+
+// 크랭크 때 서버가 집계 요청을 못 받아 투입구에 붙잡아 둔 칩을, 재전송이 끝난 뒤 내린다
+// (chip_ledger.ino의 ChipLedgerService가 호출). 크랭크 개방과 같은 순서: 암전 → 통전 → 복귀.
+void ReleaseHeldChip()
+{
+  Serial.println("[Altar] Held chip delivered to server -> opening solenoid");
+  ir_chip_pending = false;
+  ir_chip_confirm_animated = false;
+  NeoSceneOff();
+  SolenoidPulse();
+  NeoSceneRestore();
 }

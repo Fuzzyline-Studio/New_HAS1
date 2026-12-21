@@ -4,6 +4,7 @@
 #include "library_and_pin.h"
 #include "location_protocol.h"
 #include "recovery_policy.h"
+#include "chip_ledger.h"
 
 //============================ Global Variable ============================
 void NeoNo();
@@ -13,7 +14,9 @@ void (*NeoFunc)() = NeoNo;
 void TelnetInit();
 void TelnetLoop();
 
-HAS2_Wifi has2wifi("http://172.30.1.43");
+// chip_ledger.ino가 같은 서버로 taken_chip을 직접 보낸다 - 주소는 한 곳에서만 정한다.
+#define ALTAR_SERVER_HOST "http://172.30.1.43"
+HAS2_Wifi has2wifi(ALTAR_SERVER_HOST);
 
 SecureOTA ota(
   "https://github.com/Fuzzyline-HAS2/New_HAS1/releases/download/HAS1_altar/update.bin",
@@ -96,6 +99,20 @@ void RfidMaintain(void);                      // loop()마다 호출 - 예약된
 void RequestRfidReinit(const char *reason);   // ACK 필수 명령이 실패하면 호출 - 리더를 못 믿는 상태로 전환
 void CardChecking(uint8_t rfidData[RFID_PAGE_DATA_SIZE]);
 void RunAltarSuccess(); // MicroSwLoop에서 태그+칩 확인 후 솔레노이드 개방 전에 집계 요청
+
+//============================== Chip ledger ==============================
+// 서버에 못 올린 생명칩을 재부팅 너머로 보관·재전송 (chip_ledger.h / chip_ledger.ino)
+bool ChipLedgerBoot();        // setup: 부팅 배출 전에 - 배출될 칩을 미전송으로 옮긴다. true = 배출을 미룬다
+void ChipLedgerBeforePurge(); // setup: 미룬 부팅 배출 직전 - 서버에 먼저 올린다
+void ChipLedgerLoad();        // 게임 중 IR이 칩을 봤다
+void ChipLedgerArm();         // 그 칩에 술래 태그가 확인됐다
+void ChipLedgerUnload();      // 집계 없이 배출됐다(setting)
+void ChipLedgerClear();       // 게임을 벗어났다
+void ChipLedgerTaggerSeen();  // 술래 태그가 새로 확인됐다(부팅 배출 칩 확인용)
+int ChipLedgerCrank();        // 크랭크: 바로 전송, HTTP 결과 코드 반환 (서버가 못 받으면 칩을 붙잡아 둔다)
+bool ChipLedgerBusy();        // 못 올린 칩이 있다 - 크랭크로 솔레노이드를 열지 않는다
+void ChipLedgerService();     // WifiTimerFunc: 못 올린 칩 재전송, 붙잡아 둔 칩은 전달 뒤 배출
+void ReleaseHeldChip();       // sensor.ino: 붙잡아 둔 칩 배출
 
 //=============================== Neopixel ===============================
 // TODO 네오픽셀 개수 확인

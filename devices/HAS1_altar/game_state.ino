@@ -144,6 +144,8 @@ void DataChange()
             (String)(const char *)my["game_state"]);
         any_change = true;
         BlackBoxAltarState(0, (const char *)my["game_state"]);
+        // 게임을 벗어나면 못 올린 칩 기록을 다음 게임에 넘기지 않는다.
+        if ((String)(const char *)my["game_state"] != "activate") ChipLedgerClear();
         if ((String)(const char *)my["game_state"] == "setting")
         {
             SettingFunc();
