@@ -21,7 +21,9 @@ NOTION_VERSION = "2025-09-03"
 MAX_BODY = 65536
 TOTAL_TIMEOUT = 10.0
 # A reboot is over before it is reported, so its event is filed as recovered.
-NOTION_STATUS_NAMES = {"offline": "장애중", "recovered": "복구됨", "monitoring_ended": "미복구 종료", "rebooted": "복구됨"}
+NOTION_STATUS_NAMES = {"offline": "장애중", "recovered": "복구됨", "monitoring_ended": "미복구 종료", "rebooted": "복구됨",
+                       # A video stutter is likewise over before it is reported.
+                       "stalled": "복구됨"}
 # Device-event DB (configured data source) and the incident DB its "게임 세션" relation points to.
 NOTION_EVENT_PROPERTIES = {"이벤트": "title", "사건 ID": "rich_text", "상태": "status", "게임 세션": "relation",
                            "장치": "select", "역할": "select", "매장": "select", "발생 시각": "date",
@@ -292,7 +294,9 @@ def _text(value, limit=1800):
 
 KST = timezone(timedelta(hours=9), "KST")
 SLACK_HEADERS = {"offline": "🔴 장치 연결 끊김", "recovered": "🟢 장치 복구됨",
-                 "monitoring_ended": "⚪ 모니터링 종료 (복구 확인 안 됨)", "rebooted": "🔁 장치 재부팅"}
+                 "monitoring_ended": "⚪ 모니터링 종료 (복구 확인 안 됨)", "rebooted": "🔁 장치 재부팅",
+                 "stalled": "🎞️ 영상 끊김"}
+OBS_STALL = "obs_playback_stall"
 CLOSE_REASONS = {"reconnected": "장치 재연결", "snapshot_no_longer_active": "게임 종료 또는 서버 목록에서 제외",
                  "game_ended": "게임 종료", "server_restarted": "서버 재시작", "watch_removed": "감시 대상에서 제외"}
 # generator_watch reboot labels (esp_reset_reason_t).
@@ -350,6 +354,34 @@ def _reboot_reason(payload):
     return REBOOT_LABELS.get(label, label)
 
 
+def _stall(value):
+    """A video stutter's numbers: (how much it fell behind, the load at the time). Either may be None."""
+    try:
+        stall = json.loads(value) if isinstance(value, str) else value
+    except ValueError:
+        stall = None
+    if not isinstance(stall, dict):
+        return None, None
+    def number(name):
+        item = stall.get(name)
+        return item if type(item) in (int, float) and 0 <= item < 1e9 else None
+    def seconds(name):
+        item = number(name)
+        return None if item is None else f"{item / 1000:.1f}초"
+    count, total, worst = number("stalls"), seconds("stall_total_ms"), seconds("worst_stall_ms")
+    behind = " ".join(part for part in (count is not None and f"{int(count)}회", total and "합계 " + total + " 밀림",
+                                         worst and f"(최대 {worst})") if part)
+    cpu, obs, lag = number("sys_cpu_max"), number("obs_cpu_max"), number("render_lag_frames")
+    load = " · ".join(part for part in (cpu is not None and f"PC CPU 최대 {int(cpu)}%", obs is not None and f"OBS CPU 최대 {int(obs)}%",
+                                        lag is not None and f"렌더 지연 {int(lag)}프레임") if part)
+    return behind or None, load or None
+
+
+def _stall_input(payload):
+    stall = payload.get("stall")
+    return _text(stall.get("input"), 80) if isinstance(stall, dict) else ""
+
+
 def slack_message(payload):
     """Human-readable card. plain_text only, so payload values can never mention or link."""
     status = payload.get("status")
@@ -368,6 +400,10 @@ def slack_message(payload):
     elif status == "rebooted":
         fields += [("확인 시각", _kst(payload.get("occurred_at"))), ("재부팅 사유", _reboot_reason(payload)),
                    ("펌웨어", _text(payload.get("firmware"), 20))]
+    elif status == "stalled":
+        behind, load = _stall(payload.get("stall"))
+        fields += [("재생 시작", _kst(payload.get("occurred_at"))), ("영상", _stall_input(payload)),
+                   ("끊김", behind), ("당시 부하", load)]
     else:
         fields += [("끊긴 시각", _kst(payload.get("opened_at"))),
                    ("복구 시각" if status == "recovered" else "종료 시각", _kst(payload.get("occurred_at"))),
@@ -376,7 +412,7 @@ def slack_message(payload):
     blocks = [{"type": "header", "text": {"type": "plain_text", "text": f"{header} · {device}"[:150]}},
               {"type": "section", "fields": [{"type": "plain_text", "text": f"{label}\n{value}"[:2000]}
                                              for label, value in fields if value and value != "unknown"][:10]}]
-    note = "원인은 아직 확정되지 않았습니다." if status in ("offline", "rebooted") else ""
+    note = "원인은 아직 확정되지 않았습니다." if status in ("offline", "rebooted", "stalled") else ""
     blocks.append({"type": "context", "elements": [{"type": "plain_text",
                    "text": f"{note} 사건 ID {_text(payload.get('incident_id'), 160)}".strip()}]})
     title = " ".join(part for part in (header, site, device) if part)
@@ -399,6 +435,9 @@ def _session_item_line(item):
     device = _text(item.get("device_id"), 40) or "알 수 없는 장치"
     if item.get("reason") == "generator_reboot":
         return f"🔁 {device} · {_kst(item.get('opened_utc')) or '?'} 재부팅"
+    if item.get("reason") == OBS_STALL:
+        behind, _ = _stall(item.get("stall"))
+        return f"🎞️ {_kst(item.get('opened_utc')) or '?'} 재생" + (" · " + behind if behind else " · 끊김")
     opened, updated = _parse_time(item.get("opened_utc")), _parse_time(item.get("updated_utc"))
     line = f"{SESSION_STATES.get(item.get('state'), '❔')} {device} · {_kst(item.get('opened_utc')) or '?'} 끊김"
     # A generator whose outage was a reboot: one event, so one line. A group names the member.
@@ -432,8 +471,10 @@ def _session_counts(session):
 
 def _session_label(game):
     # The collector's own day session for events outside games reads as a date, not an ID.
-    day = re.fullmatch(r"게임외-\d{4}(\d{2})(\d{2})", game or "")
-    return f"게임 외 {day[1]}/{day[2]}" if day else f"세션 {game}" if game else None
+    day = re.fullmatch(r"(게임외|영상)-\d{4}(\d{2})(\d{2})", game or "")
+    if day:
+        return f"{'훈련소 영상' if day[1] == '영상' else '게임 외'} {day[2]}/{day[3]}"
+    return f"세션 {game}" if game else None
 
 
 def _kst_since(value, base):
@@ -459,6 +500,9 @@ def slack_session_card(payload, session):
         overall = "🟠 미복구 종료 포함"
     else:
         overall = "🟢 모두 복구"
+    if items and all(item.get("reason") == OBS_STALL for item in items):
+        # Nothing was down and nothing recovered: the day's card counts the stutters.
+        overall = f"🎞️ 영상 끊김 {total}건"
     title = " · ".join(part for part in (overall, _session_label(game)) if part)
     opened = [stamp for stamp in (_parse_time(item.get("opened_utc")) for item in items) if stamp]
     states = ", ".join(f"{label} {count}" for label, count in (("진행 중", open_count), ("미복구", unrecovered), ("복구", recovered)) if count)
@@ -506,6 +550,10 @@ def slack_event_reply(payload, session):
         firmware = _text(payload.get("firmware"), 20)
         parts = [f"🔁 {device} 재부팅", _reboot_reason(payload), firmware and "펌웨어 " + firmware,
                  _kst(payload.get("occurred_at")) and "확인 " + _kst(payload.get("occurred_at"))]
+    elif status == "stalled":
+        behind, load = _stall(payload.get("stall"))
+        parts = ["🎞️ 영상 끊김", _stall_input(payload), behind, load,
+                 _kst(payload.get("occurred_at")) and "재생 시작 " + _kst(payload.get("occurred_at"))]
     else:
         parts = [f"⚪ {device} 미복구 종료", _close_reason(payload),
                  _kst(payload.get("opened_at")) and "끊긴 시각 " + _kst(payload.get("opened_at"))]
@@ -549,11 +597,12 @@ def _send_slack_session(call, token, channel_id, payload):
     session = payload.get("slack_session")
     if not isinstance(session, dict):
         # Without the collector's session context, the card covers this event alone.
-        state = {"offline": "open", "recovered": "recovered", "rebooted": "recovered"}.get(payload.get("status"), "closed")
+        state = {"offline": "open", "recovered": "recovered", "rebooted": "recovered", "stalled": "recovered"}.get(payload.get("status"), "closed")
         session = {"incidents": [{"device_id": payload.get("device_id"), "state": state,
                                   "opened_utc": payload.get("opened_at") or payload.get("occurred_at"),
                                   "updated_utc": payload.get("occurred_at"),
-                                  "reason": "generator_reboot" if payload.get("status") == "rebooted" else None}]}
+                                  "stall": payload.get("stall"),
+                                  "reason": {"rebooted": "generator_reboot", "stalled": OBS_STALL}.get(payload.get("status"))}]}
     card = slack_session_card(payload, session)
     # A pre-upgrade follow-up still carries its per-device card: take it over as the session card.
     parent = next((ts for ts in (session.get("ts"), payload.get("slack_ts")) if isinstance(ts, str) and SLACK_TS.fullmatch(ts)), None)
@@ -586,7 +635,7 @@ def _send_slack_session(call, token, channel_id, payload):
     # Edits notify nobody. Thread what needs a person: a device unrecovered at game end, a new drop on
     # a card that had settled (everything else had already ended), and a reboot (thread only).
     reopened = payload.get("status") == "offline" and edited and open_count == 1 and recovered + unrecovered > 0
-    if payload.get("status") not in ("monitoring_ended", "rebooted") and not reopened:
+    if payload.get("status") not in ("monitoring_ended", "rebooted", "stalled") and not reopened:
         return DeliveryResult("delivered", "ok", remote_id=parent, parent_id=parent)
     # Replies stay in the thread, never also shown in the channel: the channel holds only the cards.
     reply = dict(slack_event_reply(payload, session), channel=channel_id, thread_ts=parent)
@@ -665,8 +714,10 @@ def _opened_at(payload, status):
 def _event_properties(payload, status, incident_id):
     """Device-event columns. Missing values are omitted so an update never clears them."""
     device = _select_name(payload.get("device_id")) or "알 수 없는 장치"
-    rebooted = status == "rebooted"
-    properties = {"이벤트": {"title": _rich(device + (" 재부팅" if rebooted else " 연결 끊김"))}, "사건 ID": {"rich_text": _rich(incident_id)},
+    stalled = status == "stalled"
+    rebooted = status == "rebooted" or stalled  # both are over when reported: no outage to time
+    title = "OBS 영상 끊김" if stalled else device + (" 재부팅" if rebooted else " 연결 끊김")
+    properties = {"이벤트": {"title": _rich(title)}, "사건 ID": {"rich_text": _rich(incident_id)},
                   "상태": {"status": {"name": NOTION_STATUS_NAMES[status]}},
                   "매장": {"select": {"name": _select_name(payload.get("site_id"))}},
                   "장치": {"select": {"name": device}}}
@@ -682,7 +733,7 @@ def _event_properties(payload, status, incident_id):
         properties["발생 시각"] = {"date": {"start": _iso(opened)}}
     if status != "offline":
         ended = _parse_time(payload.get("occurred_at"))
-        reason = _select_name("재부팅 " + _reboot_reason(payload) if rebooted else _close_reason(payload))
+        reason = _select_name("영상 끊김" if stalled else "재부팅 " + _reboot_reason(payload) if rebooted else _close_reason(payload))
         if ended:
             properties["종료 시각"] = {"date": {"start": _iso(ended)}}
         if reason:
@@ -709,7 +760,7 @@ def _notion_session(call, token, source_id, site, session, payload, cache):
         opened = _iso(_opened_at(payload, payload.get("status")))
         when, started, group = _kst(opened), _kst(payload.get("session_started_utc")), _text(payload.get("session_group"), 20)
         # A game is named by its group and start; a day outside games by its first incident.
-        day = session.startswith("게임외-")  # its label already carries the date
+        day = session.startswith(("게임외-", "영상-"))  # its label already carries the date
         title = (site, _session_label(session), group and group.upper(), started[:11] + " 시작") if started else \
             (site, when and (when[6:11] if day else when[:11]), _session_label(session))
         properties = {"장애": {"title": _rich(" · ".join(part for part in title if part))},
