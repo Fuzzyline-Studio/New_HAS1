@@ -136,7 +136,8 @@ static void WifiWarmup() {
     }
     WiFi.scanDelete();
     if (ssid.length() == 0) {
-        Log("NET", "warmup skipped: no " WIFI_SSID_PREFIX "* AP in range");
+        Log("NET", found < 0 ? String("warmup skipped: scan failed ") + found
+                             : String("warmup skipped: no " WIFI_SSID_PREFIX "* AP in range"));
         return;
     }
 
