@@ -37,6 +37,14 @@ REBOOT_DELIVERY_SECONDS = 3600
 # A Boot record arrives after the generator is back (upload, then import): a silence that ended
 # this recently is the outage that reboot caused.
 REBOOT_MERGE_SECONDS = 300
+# The game server's OBS playback summary: a cue video that fell behind real time by this much in
+# total is announced. Shorter slips are within what people do not notice.
+OBS_STALL = "obs_playback_stall"
+OBS_STALL_MIN_MS = 500
+OBS_STALL_FIELDS = ("stalls", "stall_total_ms", "worst_stall_ms", "played_ms", "sys_cpu_avg", "sys_cpu_max",
+                    "obs_cpu_max", "render_lag_frames")
+# Over before they are reported: announced once, never left open, and needing only a healthy source.
+ONE_SHOT = ("generator_reboot", OBS_STALL)
 KST = timezone(timedelta(hours=9))
 
 
@@ -229,6 +237,12 @@ class IncidentStore:
         kind = _text(details.get("kind"))
         if kind == "reboot":
             summary = f"Generator {row['device_id']} rebooted: reset reason {details.get('reset_reason')} ({details.get('reset_label')}), firmware {details.get('firmware')}. Cause not determined."
+        elif kind == "obs_stall":
+            stall = details.get("stall") or {}
+            summary = (f"OBS video {stall.get('input') or 'unknown'} fell behind {stall.get('stalls')} time(s), "
+                       f"{stall.get('stall_total_ms')} ms in total (worst {stall.get('worst_stall_ms')} ms); PC CPU max "
+                       f"{stall.get('sys_cpu_max')}%, OBS CPU max {stall.get('obs_cpu_max')}%, render lag "
+                       f"{stall.get('render_lag_frames')} frames. Cause not determined.")
         elif kind in ("silence", "group"):
             reboots = details.get("reboots") or []
             rebooted = "; rebooted: " + ", ".join(f"{item.get('name')} ({item.get('label')})" for item in reboots) if reboots else ""
@@ -239,7 +253,7 @@ class IncidentStore:
         payload = {"incident_id": row["incident_id"], "site_id": row["site_id"],
                    "device_mac": row["mac"], "device_id": row["device_id"],
                    "game_session_id": row["session_id"], "status": status, "summary": summary,
-                   "occurred_at": row["opened_utc"] if status in ("offline", "rebooted") else row["updated_utc"],
+                   "occurred_at": row["opened_utc"] if status in ("offline", "rebooted", "stalled") else row["updated_utc"],
                    # Structured copies of the summary values for the human-readable Slack card.
                    "role": role, "server_reason": details.get("reason"), "close_reason": row["reason"],
                    "opened_at": row["opened_utc"], "last_seen_utc": details.get("last_seen_utc"),
@@ -250,6 +264,8 @@ class IncidentStore:
         if kind:
             payload.update(kind=kind, members=details.get("members"), reset_label=details.get("reset_label"),
                            firmware=details.get("firmware"))
+        if kind == "obs_stall":
+            payload.update(stall=details.get("stall"))
         return payload, kind
 
     def current(self, incident_id, queued):
@@ -495,6 +511,40 @@ class IncidentStore:
         if inserted:
             self._queue(self.db.execute("SELECT * FROM incident_state WHERE incident_id=?", (incident,)).fetchone(), channels, 1, "rebooted")
 
+    def _obs_playback(self, event, now, channels):
+        """A cue video that stuttered is over by the time its summary arrives: announced once.
+
+        The day's stutters share one card and one Notion page of their own, apart from device outages."""
+        fields = event.fields
+        def number(name):
+            value = fields.get(name)
+            return value if type(value) in (int, float) and 0 <= value < 1e9 else None
+        stall = {name: number(name) for name in OBS_STALL_FIELDS}
+        if not stall["stalls"] or (stall["stall_total_ms"] or 0) < OBS_STALL_MIN_MS or not event.occurred_utc:
+            return
+        # Rereading old server files must not announce last week's show.
+        if not all(-2 <= (parse_utc(now) - parse_utc(seen)).total_seconds() <= REBOOT_FRESH_SECONDS
+                   for seen in (event.occurred_utc, event.observed_utc)):
+            return
+        ended = parse_utc(event.occurred_utc)
+        try:
+            started = parse_utc(fields.get("started_utc"))
+        except (ValueError, TypeError):
+            started = ended
+        if not timedelta(0) <= ended - started <= timedelta(hours=1):
+            started = ended
+        name = _text(fields.get("input"))
+        stall["input"] = name[:80] if name else None
+        session = "영상-" + started.astimezone(KST).strftime("%Y%m%d")
+        details = {"role": "obs", "kind": "obs_stall", "game_session_id": session, "stall": stall}
+        incident = str(uuid.uuid5(uuid.NAMESPACE_URL, f"has1-obs-stall/{event.site_id}/{event.source_id}/{event.event_id}"))
+        inserted = self.db.execute("INSERT OR IGNORE INTO incident_state VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (incident, event.site_id, event.source_id, _text(fields.get("boot_id")) or "unknown", session, "OBS", None,
+             "recovered", OBS_STALL, started.isoformat(timespec="microseconds"), ended.isoformat(timespec="microseconds"),
+             canonical_json(details))).rowcount
+        if inserted:
+            self._queue(self.db.execute("SELECT * FROM incident_state WHERE incident_id=?", (incident,)).fetchone(), channels, 1, "stalled")
+
     def _process(self, event, *, now, mono, run_id, channels):
         if event.source == "device":
             self._generator_boot(event, now, channels)
@@ -510,6 +560,9 @@ class IncidentStore:
             if event.event_type == "request_ingress":
                 actions += self.watch.request(event.mac, at)
             self._generator_actions(actions, event.site_id, event.occurred_utc, channels)
+        if event.event_type == "obs_playback":
+            self._obs_playback(event, now, channels)
+            return
         if event.event_type == "device_offline":
             self._record_open(event, {"incident_id": incident}, fields)
             return  # No notification until a complete fresh snapshot confirms it.
@@ -605,7 +658,7 @@ class IncidentStore:
             # A reboot alert still unsent long after the fact is no longer news (all at once, not one per cycle).
             stale = datetime.fromtimestamp(now_epoch - REBOOT_DELIVERY_SECONDS, timezone.utc).isoformat(timespec="microseconds")
             self.db.execute("UPDATE incident_outbox SET state='canceled',error_code='stale_reboot' WHERE version=1 AND state IN ('pending','retryable') "
-                            "AND incident_id IN (SELECT incident_id FROM incident_state WHERE reason='generator_reboot' AND opened_utc<?)", (stale,))
+                            "AND incident_id IN (SELECT incident_id FROM incident_state WHERE reason IN ('generator_reboot','obs_playback_stall') AND updated_utc<?)", (stale,))
             # A first alert needs the incident in the server's current list. The collector's own
             # generator silences need only the same server boot and game (an always-watched one, only
             # to be still open); a generator reboot is already over and needs only a healthy source.
@@ -615,7 +668,7 @@ class IncidentStore:
               JOIN incident_sources s ON s.site_id=i.site_id AND s.source_id=i.source_id
               WHERE o.state IN ('pending','retryable') AND o.next_attempt<=?
                 AND s.validated_run=? AND s.deadline>=?
-                AND (o.version>1 OR i.reason='generator_reboot'
+                AND (o.version>1 OR i.reason IN ('generator_reboot','obs_playback_stall')
                   OR (i.state='open' AND i.reason='generator_silent' AND json_extract(i.details,'$.watch')='always')
                   OR (i.state='open' AND s.boot_id=i.boot_id AND s.session_id=i.session_id
                   AND (i.reason='generator_silent' OR EXISTS(SELECT 1 FROM json_each(s.active_ids) WHERE value=i.incident_id))))
@@ -626,7 +679,7 @@ class IncidentStore:
                     continue
                 listed = row["incident_reason"] == "generator_silent" or row["incident_id"] in json.loads(source["active_ids"])
                 same_game = source["boot_id"] == row["boot_id"] and source["session_id"] == row["session_id"]
-                if row["version"] == 1 and row["incident_reason"] != "generator_reboot" and (row["incident_state"] != "open" or not listed
+                if row["version"] == 1 and row["incident_reason"] not in ONE_SHOT and (row["incident_state"] != "open" or not listed
                                                                                               or not (same_game or row["incident_watch"] == "always")):
                     continue
                 self.db.execute("UPDATE incident_outbox SET state='sending',attempts=attempts+1 WHERE id=?", (row["id"],))
@@ -658,8 +711,9 @@ class IncidentStore:
                 noted = json.loads(incident["details"]).get("reboots") or []
                 for entry in noted if row["destination"] == "slack" else noted[-1:]:
                     self._refresh(incident, [row["destination"]], entry)
-            if row["version"] == 1 and incident["reason"] == "generator_reboot":
-                if state == "delivered" and row["destination"] == "notion" and result.remote_id:
+            if row["version"] == 1 and incident["reason"] in ONE_SHOT:
+                # A video stutter has no device, so no blackbox table either.
+                if incident["reason"] == "generator_reboot" and state == "delivered" and row["destination"] == "notion" and result.remote_id:
                     # No follow-up exists for a reboot; its page gets the blackbox table (crash records) directly.
                     self.db.execute("INSERT OR IGNORE INTO incident_outbox(incident_id,destination,version,payload) VALUES (?,?,3,?)",
                                     (row["incident_id"], "notion", canonical_json({"incident_id": row["incident_id"], "evidence": True, "notion_page_id": result.remote_id})))
@@ -695,7 +749,8 @@ class IncidentStore:
         params = (row["site_id"], row["session_id"], incident_id)
         # Unresolved first, then newest: a flapping session must not hide the device that is down now.
         incidents = [dict(item) for item in self.db.execute(
-            "SELECT incident_id,device_id,state,opened_utc,updated_utc,reason,json_extract(details,'$.reboots') AS reboots " + announced +
+            "SELECT incident_id,device_id,state,opened_utc,updated_utc,reason,json_extract(details,'$.reboots') AS reboots,"
+            "json_extract(details,'$.stall') AS stall " + announced +
             " ORDER BY state='open' DESC,opened_utc DESC,incident_id LIMIT 64", params)]
         counts = dict(self.db.execute("SELECT state,count(*) " + announced + " GROUP BY state", params).fetchall())
         return {"site_id": row["site_id"], "session_id": row["session_id"], "ts": links.get("slack"),
