@@ -164,6 +164,31 @@ void ServerActivate()
     ExitTaggerMode(false);
 }
 
+/**
+ * @brief 서버 device_state=lock 수신(운영 OS "쿨타임" 버튼).
+ *        사용 가능 상태면 문을 열지 않고 쿨타임만 시작한다. 개방이 아니므로 사용횟수는 올리지 않는다.
+ *        이미 쿨타임이거나 문이 열려 있으면 duct_available 이 false 라 진행 중인 쿨타임을 그대로 둔다
+ *        (디바이스가 보낸 lock 이 되돌아온 경우도 여기서 걸러진다).
+ *        봉쇄 중이면 봉쇄를 풀고, 멈춰 있던 쿨타임이 있으면 이어서 진행한다.
+ */
+void ServerLock()
+{
+    if (game_state != activate) return;
+    ExitTaggerMode(false);
+    // 봉쇄 해제와 함께 ActivateRunOnce 가 되돌린 쿨타임 길이를 현재 사용횟수 기준으로 복원한다.
+    CooltimeCalculation();
+    if (duct_available)
+    {
+        current_time = 0;
+        duct_available = false;
+        cool_time_neo_bool = true;
+        if (cooltime_timer.isEnabled(cooltime_timer_id))
+            cooltime_timer.deleteTimer(cooltime_timer_id);
+        cooltime_timer_id = cooltime_timer.setInterval(1000, CooltimeTimerFunc);
+    }
+    ApplyCurrentNeopixel();
+}
+
 void TagPlayerSend()
 {
     has2wifi.Send((String)(const char *)my["device_name"], "tag_player", tag_player_name);

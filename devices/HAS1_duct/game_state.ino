@@ -146,6 +146,10 @@ void DataChange()
     // 같아야만 대입(operator=)이 되는데, 로컬/CI에 깔린 HAS2_Wifi 사본마다 my의 선언 크기가
     // 다를 수 있어(예: 1000 vs 2048) 매번 컴파일 에러가 났다(다른 device들과 동일 이슈).
     static JsonDocument cur;
+    // lock 은 쿨타임 중 디바이스가 보낸 보고의 메아리로도 계속 내려오므로 값이 바뀐 순간만 본다.
+    const bool server_lock_received =
+        (String)(const char *)my["device_state"] == "lock" &&
+        (String)(const char *)cur["device_state"] != "lock";
 
     // device_state 분기는 항상 처리 (tagger 동결 중에도 back 수신을 감지해야 함)
     if((String)(const char *)my["device_state"] != (String)(const char *)cur["device_state"]){
@@ -190,6 +194,10 @@ void DataChange()
             ActivateRunOnce();
         }
     }
+
+    // game_state 분기 뒤에 처리한다. 봉쇄 중 받은 lock 은 game_state 도 tagger->activate 로 바꾸는데,
+    // ActivateRunOnce 가 사용 가능 색으로 칠하고 cooltime 을 1회차 값으로 되돌리기 때문이다.
+    if (server_lock_received) ServerLock();
 
     // 봉쇄 남은 시간: 서버 left_time을 DataChange 마다 반영 (device_state=tagger 와 같은 응답에 와도 위에서
     // EnterTaggerMode 가 먼저 실행되므로 여기서 바로 잡힌다)
