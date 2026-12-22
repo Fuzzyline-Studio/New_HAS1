@@ -463,6 +463,36 @@ int main(int argc, char** argv) {
         advance(10000); check(duct_available, "next opening uses a new cooldown timer");
         DuctTag("G1P2"); check(relay == HIGH && use_duct_num == 3 && cooltime == 10,
               "RFID opening and use-count escalation still work after server activation");
+    } else if (test == "server_lock" || test == "server_lock_blockade" || test == "server_lock_paused_cooldown") {
+        const std::array<int, 3> redColor{255, 0, 0};
+        my["game_state"] = "activate"; my["device_state"] = "activate";
+        my["cool_time"] = "5"; my["cool_time_add"] = "5"; DataChange();
+        if (test == "server_lock_paused_cooldown") {
+            use_duct_num = 2; openNormal(); advance(6000);
+            check(cooltime == 10 && current_time == 2, "third opening uses the escalated cooldown");
+        }
+        if (test != "server_lock") {
+            my["game_state"] = "tagger"; my["device_state"] = "tagger"; DataChange(); advance(3000);
+            check(tagger_mode, "blockade entered");
+        }
+        const int uses = use_duct_num, elapsed = current_time;
+        has2wifi.states.clear(); audioEvents.clear();
+        my["game_state"] = "activate"; my["device_state"] = "lock"; DataChange();
+        check(!duct_available && !tagger_mode && cooltime_timer.isEnabled(cooltime_timer_id),
+              "server lock starts the cooldown and leaves the blockade");
+        check(relay == LOW && audioEvents.empty() && has2wifi.states.empty(), "server lock does not open, speak or report");
+        check(use_duct_num == uses && current_time == elapsed, "server lock keeps the use counter and paused progress");
+        check(pixels_line.color == redColor && pixels_switch.color == redColor, "server lock paints cooldown");
+        if (test == "server_lock_paused_cooldown") check(cooltime == 10, "escalated cooldown length survives the blockade");
+        pressSwitch(); check(relay == LOW, "switch is refused during the server cooldown");
+        DuctTag("G1P2"); check(relay == LOW, "tag is refused during the server cooldown");
+        advance(2000); DataChange();
+        check(current_time == elapsed + 2, "repeated lock snapshots do not restart the cooldown");
+        advance(10000);
+        check(duct_available && has2wifi.states == std::vector<String>{"activate"}, "server cooldown ends by itself and reports activate");
+        DataChange();
+        check(duct_available, "a stale lock snapshot does not start another cooldown");
+        DuctTag("G1P2"); check(relay == HIGH && use_duct_num == uses + 1, "duct works again after the server cooldown");
     } else if (test == "server_activate") {
         openNormal(); advance(6000); check(!duct_available && current_time == 2, "cooldown in progress");
         has2wifi.states.clear();
