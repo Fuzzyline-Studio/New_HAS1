@@ -168,6 +168,8 @@ void WifiInit() {
     // 웜업이 붙어 있으면 Setup 내부 disconnect→reconnect가 즉시 끝난다.
     has2wifi.Setup("badland");
     has2wifi.Send((const char*)my["device_name"], "esp_version", String(FIRMWARE_VER).c_str());
+    // 재부팅 사유 — 서버 콘솔에 "[ESP ⚠] 장치 크래시 보고"로 남는다 (crash.ino)
+    has2wifi.Send((const char*)my["device_name"], "crash_log", ResetReportText());
 
     // SecureOTA 콜백 — Core0 컨텍스트에서 실행되므로 has2wifi.Send() 직접 호출 가능
     ota.setOnSuccess([]() {

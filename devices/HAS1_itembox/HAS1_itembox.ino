@@ -15,6 +15,7 @@ void TickRunnables() {
 void setup() {
     Serial.begin(115200);
     Log("MAIN", "boot");
+    ResetReportInit();       // 직전 부팅의 리셋 사유·위치 — 이번 부팅이 덮어쓰기 전에
     vibration_motor_Init();  // GPIO14 부팅 HIGH 방지 — 반드시 가장 먼저
     MotorInit();
     EncoderInit();
@@ -51,4 +52,7 @@ void loop() {
 
     // [5] 진단 로그 미러링
     TelnetRun();
+
+    // [6] 다음 재부팅 때 보고할 현재 위치 기록
+    ResetTraceUpdate();
 }

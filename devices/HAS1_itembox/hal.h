@@ -21,6 +21,7 @@ void MotorHalUpdate();
 void boxOpen();
 void boxClose();
 bool isBoxOpened();
+int  BoxMotionCode();  // 0 정지, 1 여는 중, 2 닫는 중 (재부팅 사유 보고용)
 
 // ── RFID ─────────────────────────────────────────────────────────────────
 // 근접 인식 Dead Zone 대응용 RxGain 전환 (rfid.ino 구현). GainMode는 여기서 정의해야 한다 —
@@ -54,3 +55,8 @@ void EncoderReset();
 void vibration_motor_Init();
 void vibrationOn(uint8_t strength);
 void vibrationOff();
+
+// ── 재부팅 사유 보고 (crash.ino) ─────────────────────────────────────────
+void        ResetReportInit();   // setup() 맨 앞
+void        ResetTraceUpdate();  // loop()마다
+const char *ResetReportText();   // 서버로 보낼 crash_log 값
