@@ -36,6 +36,10 @@ bool isBoxOpened() {
     return boxState == BOX_IDLE && !isSwitchPressed();
 }
 
+int BoxMotionCode() {
+    return boxState == BOX_OPENING ? 1 : boxState == BOX_CLOSING ? 2 : 0;
+}
+
 void boxOpen() {
     Log("MOTOR", "box opening (" + String(BOX_OPEN_TIME / 1000) + "s)");
     ledcWrite(LINER_RPWM_PIN, 0);
