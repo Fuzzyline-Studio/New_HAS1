@@ -1,4 +1,4 @@
-#define FIRMWARE_VER 24
+#define FIRMWARE_VER 25
 #define PARTITION_VER 2
 #include "HAS1_itembox.h"
 
