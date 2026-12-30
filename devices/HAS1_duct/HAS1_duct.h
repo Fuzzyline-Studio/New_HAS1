@@ -112,6 +112,7 @@ void DataChange();
 void EnterTaggerMode();
 void ExitTaggerMode(bool notify_server = true);
 void ServerActivate();
+void ServerLock();
 
 //=============================== Neopixel ===============================
 #define NUMPIXELS_LINE           30
