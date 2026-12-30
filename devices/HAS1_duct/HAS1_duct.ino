@@ -9,7 +9,7 @@
  * 
  */
 
-#define FIRMWARE_VER 56
+#define FIRMWARE_VER 57
 #define PARTITION_VER 1
 #include "HAS1_duct.h"
 
