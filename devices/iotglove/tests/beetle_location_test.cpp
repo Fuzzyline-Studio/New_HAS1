@@ -27,6 +27,17 @@ void testInstalledBeaconMap() {
 
 }
 
+void testIgnoredBeacons() {
+  assert(!usedForLocation("HAS3:LT"));
+  // Only the exact LT ID is excluded; every other installed device still counts.
+  for (const char* id : {"HAS3:LA", "HAS3:LG", "HAS3:LD", "HAS3:LI1", "HAS3:LI2",
+                         "HAS3:LR1", "HAS3:LR2", "HAS3:LT1", "HAS3:UT", "HAS3:ST",
+                         "HAS3:TT", "HAS3:BT", "HAS3:H01"})
+    assert(usedForLocation(id));
+  for (const char* id : {"HAS3:XT", "HAS3:L", "LT", ""}) assert(!usedForLocation(id));
+  assert(!usedForLocation(nullptr));
+}
+
 constexpr size_t roomCount = sizeof(kBeaconMap) / sizeof(kBeaconMap[0]);
 
 void pair(LocationTracker& tracker, const char* id, int rssi, uint32_t now) {
@@ -83,6 +94,27 @@ void testSelection() {
     const Location result = tracker.update(2600);
     assertRoom(result, other == -55 ? "living" : "bamboo", other == -55 ? -55 : -60);
   }
+}
+
+// Store 1, 2026-12-30: mid-hallway LT -52 vs H01 -58, other living devices weaker.
+// A glove that entered from the living room must return to hallway without LT.
+void testHallwayBesideLivingTagMachine() {
+  LocationTracker tracker(kBeaconMap, roomCount);
+  const auto hear = [&](const char* id, int rssi, uint32_t now) {
+    if (usedForLocation(id)) pair(tracker, id, rssi, now);
+  };
+  hear("HAS3:LT", -45, 0);
+  hear("HAS3:LA", -50, 0);
+  hear("HAS3:LR2", -55, 0);
+  tracker.update(0);
+  assertRoom(tracker.update(1200), "living", -52);
+  for (uint32_t now = 3000; now <= 5000; now += 200) {
+    hear("HAS3:LT", -52, now);
+    hear("HAS3:LR2", -66, now);
+    hear("HAS3:H01", -58, now);
+    tracker.update(now);
+  }
+  assertRoom(tracker.update(5200), "hallway", -58);
 }
 
 void testLifetime() {
@@ -178,6 +210,8 @@ void testCapacity() {
 
 int main() {
   testInstalledBeaconMap();
+  testIgnoredBeacons();
+  testHallwayBesideLivingTagMachine();
   testSelection();
   testLifetime();
   testCapacity();

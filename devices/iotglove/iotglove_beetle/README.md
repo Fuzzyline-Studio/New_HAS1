@@ -65,7 +65,9 @@ Heartbeats and invalid location reports continue during outages.
 Device IDs must contain 2–18 ASCII letters, digits, underscores, or hyphens.
 The one-letter room initial alone is not a device ID. Each full device ID retains
 its own RSSI history and expiry, including devices sharing a room prefix.
-Unknown prefixes and malformed IDs are ignored.
+Unknown prefixes and malformed IDs are ignored. `LT` (the living-room tag machine)
+is also ignored for location because it is louder than the hallway dongle in the
+middle of the hallway; `UT` stays because the underground entrance depends on it.
 
 Naming validation follows the reference
 [`updated_IoTglove` protocol at e1c7707](https://github.com/Fuzzyline-HAS2/updated_IoTglove/blob/e1c7707a7e02fba6f04c29725985db357f9255cc/location_protocol.h).

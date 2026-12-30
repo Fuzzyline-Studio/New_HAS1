@@ -28,8 +28,7 @@ int gapEvent(ble_gap_event* event, void*) {
       return 0;
     Observation observation = {};
     memcpy(observation.name, fields.name, fields.name_len);
-    if (!iotglove::mappedRoom(observation.name, kBeaconMap,
-                             sizeof(kBeaconMap) / sizeof(kBeaconMap[0]))) return 0;
+    if (!usedForLocation(observation.name)) return 0;
     observation.rssi = event->disc.rssi;
     observation.at = millis();
     // This callback never waits. Old queued observations expire by their receive time.
